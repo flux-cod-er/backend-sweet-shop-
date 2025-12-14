@@ -31,17 +31,24 @@ async def test_db():
 
 @pytest.fixture(scope="function")
 async def client(test_db):
-    # Override the database in server.py
-    from server import app, db as original_db
-    import server
-    server.db = test_db
+    # Override the database in dependencies.py
+    from server import app
+    import dependencies
+    
+    original_get_db = dependencies.get_db
+    
+    async def override_get_db():
+        return test_db
+    
+    dependencies.get_db = override_get_db
+    dependencies.db = test_db
     
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
     
-    # Restore original db
-    server.db = original_db
+    # Restore original
+    dependencies.get_db = original_get_db
 
 @pytest.fixture
 async def registered_user(client):

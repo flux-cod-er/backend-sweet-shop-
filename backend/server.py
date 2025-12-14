@@ -1,7 +1,6 @@
 from fastapi import FastAPI, APIRouter, Depends, HTTPException, status, Query
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
 import os
 import logging
 from pathlib import Path
@@ -14,17 +13,12 @@ from models import (
     PurchaseRequest, RestockRequest
 )
 from auth import (
-    get_password_hash, authenticate_user, create_access_token,
-    get_current_user, get_current_admin_user, ACCESS_TOKEN_EXPIRE_MINUTES
+    get_password_hash, authenticate_user, create_access_token, ACCESS_TOKEN_EXPIRE_MINUTES
 )
+from dependencies import get_db, get_current_user, get_current_admin_user, client
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
-
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
 
 # Create the main app without a prefix
 app = FastAPI()
@@ -32,13 +26,10 @@ app = FastAPI()
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
 
-# Dependency to get database
-async def get_db() -> AsyncIOMotorDatabase:
-    return db
-
 # ============ AUTH ROUTES ============
 @api_router.post("/auth/register", response_model=User, status_code=status.HTTP_201_CREATED)
-async def register(user_data: UserCreate, database: AsyncIOMotorDatabase = Depends(get_db)):
+async def register(user_data: UserCreate):
+    database = await get_db()
     # Check if user already exists
     existing_user = await database.users.find_one({"email": user_data.email})
     if existing_user:
@@ -64,7 +55,8 @@ async def register(user_data: UserCreate, database: AsyncIOMotorDatabase = Depen
     return User(id=user_id, name=user_data.name, email=user_data.email, is_admin=False)
 
 @api_router.post("/auth/login", response_model=Token)
-async def login(email: str, password: str, database: AsyncIOMotorDatabase = Depends(get_db)):
+async def login(email: str, password: str):
+    database = await get_db()
     user = await authenticate_user(database, email, password)
     if not user:
         raise HTTPException(
@@ -81,16 +73,16 @@ async def login(email: str, password: str, database: AsyncIOMotorDatabase = Depe
     return {"access_token": access_token, "token_type": "bearer"}
 
 @api_router.get("/auth/me", response_model=User)
-async def read_users_me(database: AsyncIOMotorDatabase = Depends(get_db), current_user: User = Depends(lambda cred=Depends(): get_current_user(cred, db))):
+async def read_users_me(current_user: User = Depends(get_current_user)):
     return current_user
 
 # ============ SWEET ROUTES ============
 @api_router.post("/sweets", response_model=Sweet, status_code=status.HTTP_201_CREATED)
 async def create_sweet(
     sweet_data: SweetCreate,
-    database: AsyncIOMotorDatabase = Depends(get_db),
-    current_user: User = Depends(lambda cred=Depends(): get_current_user(cred, db))
+    current_user: User = Depends(get_current_user)
 ):
+    database = await get_db()
     # Check if sweet name already exists
     existing_sweet = await database.sweets.find_one({"name": sweet_data.name})
     if existing_sweet:
@@ -110,10 +102,8 @@ async def create_sweet(
     return Sweet(id=sweet_id, **sweet_data.model_dump())
 
 @api_router.get("/sweets", response_model=List[Sweet])
-async def get_sweets(
-    database: AsyncIOMotorDatabase = Depends(get_db),
-    current_user: User = Depends(lambda cred=Depends(): get_current_user(cred, db))
-):
+async def get_sweets(current_user: User = Depends(get_current_user)):
+    database = await get_db()
     sweets = await database.sweets.find({}, {"_id": 0}).to_list(1000)
     return sweets
 
@@ -123,9 +113,9 @@ async def search_sweets(
     category: Optional[str] = Query(None),
     min_price: Optional[float] = Query(None, ge=0),
     max_price: Optional[float] = Query(None, ge=0),
-    database: AsyncIOMotorDatabase = Depends(get_db),
-    current_user: User = Depends(lambda cred=Depends(): get_current_user(cred, db))
+    current_user: User = Depends(get_current_user)
 ):
+    database = await get_db()
     query = {}
     
     if name:
@@ -147,9 +137,9 @@ async def search_sweets(
 @api_router.get("/sweets/{sweet_id}", response_model=Sweet)
 async def get_sweet(
     sweet_id: str,
-    database: AsyncIOMotorDatabase = Depends(get_db),
-    current_user: User = Depends(lambda cred=Depends(): get_current_user(cred, db))
+    current_user: User = Depends(get_current_user)
 ):
+    database = await get_db()
     sweet = await database.sweets.find_one({"id": sweet_id}, {"_id": 0})
     if not sweet:
         raise HTTPException(
@@ -162,9 +152,9 @@ async def get_sweet(
 async def update_sweet(
     sweet_id: str,
     sweet_data: SweetUpdate,
-    database: AsyncIOMotorDatabase = Depends(get_db),
-    current_user: User = Depends(lambda cred=Depends(): get_current_user(cred, db))
+    current_user: User = Depends(get_current_user)
 ):
+    database = await get_db()
     # Check if sweet exists
     existing_sweet = await database.sweets.find_one({"id": sweet_id})
     if not existing_sweet:
@@ -196,10 +186,9 @@ async def update_sweet(
 @api_router.delete("/sweets/{sweet_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_sweet(
     sweet_id: str,
-    database: AsyncIOMotorDatabase = Depends(get_db),
-    current_user: User = Depends(lambda cred=Depends(): get_current_user(cred, db)),
-    admin_user: User = Depends(lambda cu=Depends(lambda cred=Depends(): get_current_user(cred, db)): get_current_admin_user(cu))
+    admin_user: User = Depends(get_current_admin_user)
 ):
+    database = await get_db()
     result = await database.sweets.delete_one({"id": sweet_id})
     if result.deleted_count == 0:
         raise HTTPException(
@@ -213,9 +202,9 @@ async def delete_sweet(
 async def purchase_sweet(
     sweet_id: str,
     purchase_data: PurchaseRequest,
-    database: AsyncIOMotorDatabase = Depends(get_db),
-    current_user: User = Depends(lambda cred=Depends(): get_current_user(cred, db))
+    current_user: User = Depends(get_current_user)
 ):
+    database = await get_db()
     sweet = await database.sweets.find_one({"id": sweet_id})
     if not sweet:
         raise HTTPException(
@@ -242,10 +231,9 @@ async def purchase_sweet(
 async def restock_sweet(
     sweet_id: str,
     restock_data: RestockRequest,
-    database: AsyncIOMotorDatabase = Depends(get_db),
-    current_user: User = Depends(lambda cred=Depends(): get_current_user(cred, db)),
-    admin_user: User = Depends(lambda cu=Depends(lambda cred=Depends(): get_current_user(cred, db)): get_current_admin_user(cu))
+    admin_user: User = Depends(get_current_admin_user)
 ):
+    database = await get_db()
     sweet = await database.sweets.find_one({"id": sweet_id})
     if not sweet:
         raise HTTPException(
